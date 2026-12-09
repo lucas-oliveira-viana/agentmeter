@@ -785,7 +785,7 @@ fn main() -> windows::core::Result<()> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-        let scale = GetDpiForSystem() as f32 / 96.0;
+        let scale = std::env::var("AGENTMETER_SCALE").ok().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v >= 0.5 && *v <= 8.0).unwrap_or(GetDpiForSystem() as f32 / 96.0);
 
         let mut engine = Engine::new(providers::monitored(), 20);
         engine.refresh();
