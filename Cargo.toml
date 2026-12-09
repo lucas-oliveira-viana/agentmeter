@@ -1,6 +1,9 @@
 [package]
 name = "agentmeter"
 autobins = false
+license = "MIT"
+description = "Passive AI quota monitor for Windows"
+repository = "https://github.com/lucas-oliveira-viana/agentmeter"
 version = "0.1.0"
 edition = "2021"
 

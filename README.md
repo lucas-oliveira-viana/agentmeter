@@ -167,7 +167,7 @@ Não. A interface usa Win32 e Direct2D, e o acesso às credenciais usa o DPAPI d
 
 ## Licença
 
-Ainda não definida.
+[MIT](./LICENSE)
 
 ## Créditos dos logos
 
