@@ -21,6 +21,8 @@ Uma barra flutuante e minimalista mostra quanto da cota de cada ferramenta você
 [Arquitetura](#arquitetura) •
 [FAQ](#faq)
 
+<img src="./assets/screenshot.png" alt="AgentMeter: barra flutuante com o tooltip do Claude Code" width="620" />
+
 </div>
 
 ## Funcionalidades
