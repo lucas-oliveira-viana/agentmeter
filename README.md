@@ -92,7 +92,9 @@ Para iniciar com o Windows, coloque um atalho do `agentmeter.exe` na pasta `shel
 | --- | --- |
 | Ver detalhes de uma ferramenta | passe o mouse sobre o ícone/círculo |
 | Mover a barra | arraste |
-| Fechar | botão direito sobre a barra |
+| Minimizar | passe o mouse na barra e clique no botão de traço que aparece acima do canto direito: ela some e fica um ícone na bandeja (ícones ocultos) |
+| Restaurar | clique no ícone da bandeja (clique direito: Mostrar ou Sair) |
+| Fechar | botão X que aparece junto do de minimizar, ou botão direito sobre a barra |
 
 O tooltip abre abaixo da barra e passa para cima automaticamente quando não há espaço (por exemplo, perto da barra de tarefas).
 

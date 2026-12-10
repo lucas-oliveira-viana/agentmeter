@@ -17,6 +17,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -63,6 +64,14 @@ const TIMER_ID: usize = 1;
 const ANIM_ID: usize = 2;
 const HOVER_SCALE: f32 = 0.12;
 const ANIM_STEP: f32 = 0.2;
+const HIDE_ID: usize = 3;
+const CTL_W: f32 = 44.0;
+const CTL_H: f32 = 22.0;
+const CTL_R: f32 = 10.0;
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const ID_RESTORE: usize = 1001;
+const ID_EXIT: usize = 1002;
 
 struct Surface {
     dc: HDC,
@@ -94,6 +103,10 @@ struct App {
     hover: Option<usize>,
     levels: Vec<f32>,
     scale: f32,
+    bar: HWND,
+    ctl: HWND,
+    ctl_surf: Option<Surface>,
+    ctl_hover: Option<usize>,
 }
 
 thread_local! {
@@ -668,6 +681,203 @@ fn show_tip(bar: HWND, app: &mut App, idx: usize) {
     }
 }
 
+fn ctl_button_at(x_dip: f32) -> Option<usize> {
+    (0..2).find(|i| (x_dip - (CTL_R + 1.0 + *i as f32 * (CTL_R * 2.0 + 2.0))).abs() <= CTL_R)
+}
+
+fn place_ctl(bar: HWND, app: &App) {
+    let (w, h) = ((CTL_W * app.scale) as i32, (CTL_H * app.scale) as i32);
+    let gap = (3.0 * app.scale) as i32;
+    unsafe {
+        let mut r = windows::Win32::Foundation::RECT::default();
+        let _ = GetWindowRect(bar, &mut r);
+        let mon = MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        let work = mi.rcWork;
+        let (mut x, mut y) = (r.right - w, r.top - gap - h);
+        if y < work.top {
+            y = r.top;
+            x = r.right + gap;
+            if x + w > work.right {
+                x = r.left - gap - w;
+            }
+        }
+        let _ = SetWindowPos(app.ctl, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+    }
+}
+
+fn draw_ctl(app: &App, t: &ID2D1RenderTarget) {
+    let br = make_brushes(t);
+    let hot_close = unsafe { t.CreateSolidColorBrush(&col(1.0, 0.271, 0.227, 1.0), None).unwrap() };
+    let hot_min = unsafe { t.CreateSolidColorBrush(&col(0.27, 0.29, 0.38, 1.0), None).unwrap() };
+    for i in 0..2usize {
+        let cx = CTL_R + 1.0 + i as f32 * (CTL_R * 2.0 + 2.0);
+        let cy = CTL_H / 2.0;
+        let hot = app.ctl_hover == Some(i);
+        let fill = if hot { if i == 1 { &hot_close } else { &hot_min } } else { &br.bg };
+        let glyph = if hot { &br.white } else { &br.muted };
+        unsafe {
+            t.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { x: cx, y: cy }, radiusX: CTL_R, radiusY: CTL_R }, fill);
+            if i == 0 {
+                t.DrawLine(Vector2 { x: cx - 4.0, y: cy + 1.5 }, Vector2 { x: cx + 4.0, y: cy + 1.5 }, glyph, 1.4, None);
+            } else {
+                t.DrawLine(Vector2 { x: cx - 3.5, y: cy - 3.5 }, Vector2 { x: cx + 3.5, y: cy + 3.5 }, glyph, 1.4, None);
+                t.DrawLine(Vector2 { x: cx + 3.5, y: cy - 3.5 }, Vector2 { x: cx - 3.5, y: cy + 3.5 }, glyph, 1.4, None);
+            }
+        }
+    }
+}
+
+fn redraw_ctl(app: &mut App) {
+    let (w, h) = ((CTL_W * app.scale) as i32, (CTL_H * app.scale) as i32);
+    let mut slot = app.ctl_surf.take();
+    present(&app.factory, &mut slot, app.ctl, w, h, app.scale, &|t| draw_ctl(app, t));
+    app.ctl_surf = slot;
+}
+
+fn show_ctl(bar: HWND, app: &mut App) {
+    place_ctl(bar, app);
+    redraw_ctl(app);
+    unsafe {
+        let _ = ShowWindow(app.ctl, SW_SHOWNOACTIVATE);
+        SetTimer(Some(bar), HIDE_ID, 150, None);
+    }
+}
+
+fn hide_ctl(app: &mut App) {
+    app.ctl_hover = None;
+    unsafe {
+        let _ = ShowWindow(app.ctl, SW_HIDE);
+    }
+}
+
+fn tray_icon_data(bar: HWND) -> NOTIFYICONDATAW {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: bar,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_TRAY,
+        ..Default::default()
+    };
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        nid.hIcon = LoadIconW(Some(hinst.into()), PCWSTR(1usize as *const u16)).or_else(|_| LoadIconW(None, IDI_APPLICATION)).unwrap_or_default();
+    }
+    for (i, c) in "AgentMeter".encode_utf16().enumerate() {
+        nid.szTip[i] = c;
+    }
+    nid
+}
+
+fn tray_add(bar: HWND) {
+    let nid = tray_icon_data(bar);
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    }
+}
+
+fn tray_remove(bar: HWND) {
+    let nid = tray_icon_data(bar);
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
+fn minimize_to_tray(bar: HWND, app: &mut App) {
+    hide_tip(app);
+    hide_ctl(app);
+    tray_add(bar);
+    unsafe {
+        let _ = ShowWindow(bar, SW_HIDE);
+    }
+}
+
+fn restore_from_tray(bar: HWND) {
+    tray_remove(bar);
+    unsafe {
+        let _ = ShowWindow(bar, SW_SHOWNOACTIVATE);
+    }
+}
+
+unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            let mut ev = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+            let _ = TrackMouseEvent(&mut ev);
+            let x = (lp.0 & 0xFFFF) as i16 as f32;
+            APP.with(|a| {
+                if let Ok(mut g) = a.try_borrow_mut() {
+                    if let Some(app) = g.as_mut() {
+                        let idx = ctl_button_at(x / app.scale);
+                        if idx != app.ctl_hover {
+                            app.ctl_hover = idx;
+                            redraw_ctl(app);
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            APP.with(|a| {
+                if let Ok(mut g) = a.try_borrow_mut() {
+                    if let Some(app) = g.as_mut() {
+                        if app.ctl_hover.is_some() {
+                            app.ctl_hover = None;
+                            redraw_ctl(app);
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let x = (lp.0 & 0xFFFF) as i16 as f32;
+            let bar = APP.with(|a| {
+                a.try_borrow().ok().and_then(|g| g.as_ref().map(|app| (ctl_button_at(x / app.scale), GetParent(hwnd).ok(), app.bar)))
+            });
+            if let Some((Some(idx), _, bar)) = bar {
+                if idx == 0 {
+                    APP.with(|a| {
+                        if let Ok(mut g) = a.try_borrow_mut() {
+                            if let Some(app) = g.as_mut() {
+                                minimize_to_tray(bar, app);
+                            }
+                        }
+                    });
+                } else {
+                    let _ = DestroyWindow(bar);
+                }
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+fn tray_menu(bar: HWND) {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let _ = AppendMenuW(menu, MF_STRING, ID_RESTORE, w!("Mostrar"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Sair"));
+        let mut pt = windows::Win32::Foundation::POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(bar);
+        let cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, Some(0), bar, None);
+        let _ = DestroyMenu(menu);
+        match cmd.0 as usize {
+            ID_RESTORE => restore_from_tray(bar),
+            ID_EXIT => {
+                let _ = DestroyWindow(bar);
+            }
+            _ => {}
+        }
+    }
+}
+
 unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_NCHITTEST => LRESULT(-1),
@@ -703,6 +913,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
+        WM_TIMER if wp.0 == HIDE_ID => {
+            let gone = APP.with(|a| {
+                a.try_borrow().ok().and_then(|g| g.as_ref().map(|app| !cursor_over(hwnd) && !cursor_over(app.ctl))).unwrap_or(false)
+            });
+            if gone {
+                let _ = KillTimer(Some(hwnd), HIDE_ID);
+                APP.with(|a| {
+                    if let Ok(mut g) = a.try_borrow_mut() {
+                        if let Some(app) = g.as_mut() {
+                            hide_ctl(app);
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_TRAY => {
+            match (lp.0 & 0xFFFF) as u32 {
+                WM_LBUTTONUP | WM_LBUTTONDBLCLK => restore_from_tray(hwnd),
+                WM_RBUTTONUP => tray_menu(hwnd),
+                _ => {}
+            }
+            LRESULT(0)
+        }
         WM_TIMER => {
             APP.with(|a| {
                 if let Ok(mut g) = a.try_borrow_mut() {
@@ -713,6 +947,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             app.last_w = wd;
                             apply_size(hwnd, app);
                             hide_tip(app);
+                            if IsWindowVisible(app.ctl).as_bool() {
+                                place_ctl(hwnd, app);
+                            }
                         }
                         redraw_bar(hwnd, app);
                         if let Some(i) = app.hover {
@@ -740,6 +977,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let x = pt.x as f32 / app.scale - PAD;
                         let n = visible(app).len();
                         let idx = if x >= 0.0 && ((x / BW) as usize) < n { Some((x / BW) as usize) } else { None };
+                        if !IsWindowVisible(app.ctl).as_bool() {
+                            show_ctl(hwnd, app);
+                        }
                         if idx != app.hover {
                             match idx {
                                 Some(i) => show_tip(hwnd, app, i),
@@ -758,6 +998,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if let Ok(mut g) = a.try_borrow_mut() {
                         if let Some(app) = g.as_mut() {
                             hide_tip(app);
+                            if msg == WM_NCLBUTTONDOWN {
+                                hide_ctl(app);
+                            }
                         }
                     }
                 });
@@ -773,6 +1016,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_DESTROY => {
+            tray_remove(hwnd);
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -813,6 +1057,10 @@ fn main() -> windows::core::Result<()> {
             hover: None,
             levels: Vec::new(),
             scale,
+            bar: HWND::default(),
+            ctl: HWND::default(),
+            ctl_surf: None,
+            ctl_hover: None,
         };
         app.last_w = width_dip(&app);
 
@@ -835,6 +1083,16 @@ fn main() -> windows::core::Result<()> {
             ..Default::default()
         };
         RegisterClassW(&wct);
+
+        let ctl_class = w!("AgentMeterCtl");
+        let wcc = WNDCLASSW {
+            lpfnWndProc: Some(ctl_proc),
+            hInstance: hinst.into(),
+            lpszClassName: ctl_class,
+            hCursor: LoadCursorW(None, IDC_HAND)?,
+            ..Default::default()
+        };
+        RegisterClassW(&wcc);
 
         let sw = GetSystemMetrics(SM_CXSCREEN);
         let wpx = (width_dip(&app) * scale) as i32;
@@ -866,6 +1124,21 @@ fn main() -> windows::core::Result<()> {
             Some(hinst.into()),
             None,
         )?;
+        app.ctl = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            ctl_class,
+            PCWSTR::null(),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )?;
+        app.bar = hwnd;
         apply_size(hwnd, &mut app);
         redraw_bar(hwnd, &mut app);
         APP.with(|a| *a.borrow_mut() = Some(app));
