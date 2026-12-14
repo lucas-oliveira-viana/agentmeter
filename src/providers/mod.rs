@@ -1,4 +1,5 @@
 mod agy;
+mod agy_console;
 mod claude;
 mod codex;
 mod cursor;

@@ -1,6 +1,4 @@
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
@@ -10,7 +8,6 @@ use crate::util::{now_secs, parse_iso8601, window_label};
 
 const OK_TTL: u64 = 300;
 const ERR_TTL: u64 = 120;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Default)]
 struct Shared {
@@ -40,17 +37,11 @@ impl Agy {
 }
 
 fn fetch(exe: &PathBuf) -> Result<Usage, ProviderError> {
-    let out = Command::new(exe)
-        .args(["usage", "--json"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| ProviderError::Io(e.to_string()))?;
-    if !out.status.success() {
+    let output = super::agy_console::run(exe).map_err(|e| ProviderError::Io(e.to_string()))?;
+    if output.exit_code != 0 {
         return Err(ProviderError::Io("agy usage falhou; abra o Antigravity e autentique".into()));
     }
-    let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| ProviderError::Parse(e.to_string()))?;
+    let v: Value = serde_json::from_slice(&output.stdout).map_err(|e| ProviderError::Parse(e.to_string()))?;
     if v.get("status").and_then(|s| s.as_str()) != Some("SUCCESS") {
         return Err(ProviderError::Unavailable("agy usage não retornou sucesso".into()));
     }
